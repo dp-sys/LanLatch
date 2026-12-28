@@ -50,11 +50,13 @@ foreach ($arch in $Architectures) {
 call "$vcvars" $target >nul
 if errorlevel 1 exit /b 1
 cd /d "$build"
-cl /nologo /std:c++17 /EHsc /Os /GL /Gy /Gw /MT /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /c "$root\src\ftp.cpp" "$root\src\main.cpp" "$root\src\settings.cpp"
+cl /nologo /std:c++17 /EHsc /Os /GL /Gy /Gw /MT /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /c "$root\src\ftp.cpp" "$root\src\main.cpp" "$root\src\settings.cpp" "$root\src\theme.cpp"
 if errorlevel 1 exit /b 1
 cl /nologo /Os /GL /Gy /Gw /MT /W4 /c "$root\src\qrcodegen.c"
 if errorlevel 1 exit /b 1
-link /nologo /LTCG /subsystem:windows /opt:ref /opt:icf /manifest:embed /manifestinput:"$root\src\LanLatch.manifest" /out:LanLatch.exe ftp.obj main.obj settings.obj qrcodegen.obj ws2_32.lib iphlpapi.lib crypt32.lib shell32.lib ole32.lib comctl32.lib user32.lib gdi32.lib uuid.lib
+rc /nologo /i "$root\assets" /fo LanLatch.res "$root\src\LanLatch.rc"
+if errorlevel 1 exit /b 1
+link /nologo /LTCG /subsystem:windows /opt:ref /opt:icf /manifest:embed /manifestinput:"$root\src\LanLatch.manifest" /out:LanLatch.exe ftp.obj main.obj settings.obj theme.obj qrcodegen.obj LanLatch.res ws2_32.lib iphlpapi.lib crypt32.lib shell32.lib ole32.lib comctl32.lib user32.lib gdi32.lib uuid.lib dwmapi.lib uxtheme.lib
 if errorlevel 1 exit /b 1
 "@ | Set-Content -Encoding ascii $batch
     & $batch
@@ -62,7 +64,7 @@ if errorlevel 1 exit /b 1
     $exe = Join-Path $build 'LanLatch.exe'
     CheckSize $exe
     $msi = Join-Path $dist "LanLatch-$arch.msi"
-    & $wix.Source build -arch $arch -ext WixToolset.Firewall.wixext/5.0.2 -ext WixToolset.UI.wixext/5.0.2 -d "Exe=$exe" -o $msi "$root\installer\LanLatch.wxs"
+    & $wix.Source build -arch $arch -ext WixToolset.Firewall.wixext/5.0.2 -ext WixToolset.UI.wixext/5.0.2 -d "Exe=$exe" -d "Icon=$root\assets\LanLatch.ico" -o $msi "$root\installer\LanLatch.wxs"
     if ($LASTEXITCODE) { throw "WiX build failed for $arch." }
     CheckSize $msi
     Copy-Item -LiteralPath $exe -Destination (Join-Path $dist "LanLatch-$arch.exe") -Force

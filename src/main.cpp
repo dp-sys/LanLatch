@@ -1,6 +1,8 @@
 #include "ftp.h"
 #include "settings.h"
 #include "qrcodegen.h"
+#include "theme.h"
+#include "resource.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -41,7 +43,7 @@ const Widget widgets[] = {
     {Folder,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,10,27,228,25},
     {Browse,L"BUTTON",L"Browse...",WS_TABSTOP|BS_PUSHBUTTON,244,27,66,25},
     {0,L"STATIC",L"Network interface (IPv4)",0,10,59,300,18},
-    {Interface,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST,10,78,300,160},
+    {Interface,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,10,78,300,160},
     {0,L"STATIC",L"Port",0,10,113,34,20},
     {Port,L"EDIT",L"2121",WS_TABSTOP|WS_BORDER|ES_NUMBER,45,110,64,24},
     {Read,L"BUTTON",L"Read",WS_TABSTOP|BS_AUTOCHECKBOX,124,110,75,24},
@@ -59,13 +61,18 @@ const Widget widgets[] = {
 };
 std::vector<HWND> handles;
 void layout() {
-    if (font) DeleteObject(font);
+    HFONT previous = font;
     font = CreateFontW(-MulDiv(9, dpi, 72),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
     for (size_t i=0;i<handles.size();++i) {
         const auto& w = widgets[i];
-        MoveWindow(handles[i],scale(w.x),scale(w.y),scale(w.w),scale(w.h),TRUE);
         SendMessageW(handles[i],WM_SETFONT,(WPARAM)font,TRUE);
+        if (w.id == Interface) {
+            SendMessageW(handles[i], CB_SETITEMHEIGHT, (WPARAM)-1, scale(24));
+            SendMessageW(handles[i], CB_SETITEMHEIGHT, 0, scale(23));
+        }
+        MoveWindow(handles[i],scale(w.x),scale(w.y),scale(w.w),scale(w.h),TRUE);
     }
+    if (previous) DeleteObject(previous);
     InvalidateRect(window,nullptr,TRUE);
 }
 std::vector<Adapter> enumerate() {
@@ -151,7 +158,7 @@ void start() {
     if (saved.folder.empty() || attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)) { status(L"Choose an existing folder."); return; }
     if (!saved.read && !saved.write) { status(L"Enable Read or Write access."); return; }
     if (!saved.anonymous && (saved.username.empty() || saved.password.empty())) { status(L"Enter a username and password."); return; }
-    if (saved.anonymous && saved.write && MessageBoxW(window,L"Anyone on the selected subnet can modify files in this folder. Start anyway?",L"Anonymous write access",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return;
+    if (saved.anonymous && saved.write && !theme::warnAnonymousWrite(window)) return;
     std::wstring error;
     if (!server.start(saved,adapters[i].prefix,error)) { status(error); return; }
     std::wstring url=L"ftp://"+saved.ip+L":"+std::to_wstring(saved.port);
@@ -190,7 +197,10 @@ void copyAddress() {
 }
 void addTray() {
     tray={}; tray.cbSize=sizeof(tray); tray.hWnd=window; tray.uID=1; tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
-    tray.uCallbackMessage=TrayMessage; tray.hIcon=LoadIconW(nullptr,IDI_APPLICATION); wcscpy_s(tray.szTip,L"LanLatch");
+    tray.uCallbackMessage=TrayMessage;
+    tray.hIcon=(HICON)LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_LANLATCH),IMAGE_ICON,
+        GetSystemMetricsForDpi(SM_CXSMICON,dpi),GetSystemMetricsForDpi(SM_CYSMICON,dpi),LR_SHARED);
+    wcscpy_s(tray.szTip,L"LanLatch");
     trayAdded=Shell_NotifyIconW(NIM_ADD,&tray)!=FALSE;
 }
 void restore() { ShowWindow(window,SW_RESTORE); SetForegroundWindow(window); }
@@ -214,9 +224,11 @@ LRESULT CALLBACK procedure(HWND h,UINT message,WPARAM w,LPARAM l) {
     switch(message) {
     case WM_CREATE:
         window=h; dpi=GetDpiForWindow(h);
+        theme::window(h);
         for (const auto& item:widgets) {
             HWND c=CreateWindowExW(0,item.cls,item.title,WS_CHILD|WS_VISIBLE|item.style,0,0,0,0,h,(HMENU)(INT_PTR)item.id,GetModuleHandleW(nullptr),nullptr);
             handles.push_back(c);
+            theme::control(c);
         }
         layout(); saved=loadSettings();
         set(Folder,saved.folder); set(Port,std::to_wstring(saved.port)); set(Username,saved.username); set(Password,saved.password);
@@ -232,6 +244,18 @@ LRESULT CALLBACK procedure(HWND h,UINT message,WPARAM w,LPARAM l) {
         SetTimer(h,1,2000,nullptr); addTray(); return 0;
     case WM_TIMER: refresh(); return 0;
     case NetworkMessage: refresh(); return 0;
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_CTLCOLORBTN:
+        return theme::colors(message,w,l);
+    case WM_MEASUREITEM: {
+        auto* item = reinterpret_cast<MEASUREITEMSTRUCT*>(l);
+        if (item->CtlType == ODT_COMBOBOX) { theme::measureCombo(*item,dpi); return TRUE; }
+        break;
+    }
+    case WM_DRAWITEM: {
+        auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(l);
+        if (item->CtlType == ODT_COMBOBOX) { theme::drawComboItem(*item); return TRUE; }
+        break;
+    }
     case WM_COMMAND:
         switch(LOWORD(w)) {
         case Browse: browse(); break;
@@ -273,10 +297,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     WSADATA ws{}; if (WSAStartup(MAKEWORD(2,2),&ws)!=0) return 1;
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
     INITCOMMONCONTROLSEX cc{sizeof(cc),ICC_STANDARD_CLASSES}; InitCommonControlsEx(&cc);
-    WNDCLASSW cls{}; cls.lpfnWndProc=procedure; cls.hInstance=instance; cls.lpszClassName=L"LanLatchWindow";
-    cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); cls.hCursor=LoadCursorW(nullptr,IDC_ARROW); cls.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-    RegisterClassW(&cls);
-    DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
+    theme::initialize();
+    WNDCLASSEXW cls{}; cls.cbSize=sizeof(cls); cls.lpfnWndProc=procedure; cls.hInstance=instance; cls.lpszClassName=L"LanLatchWindow";
+    cls.hbrBackground=theme::background(); cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(IDI_LANLATCH));
+    cls.hIconSm=(HICON)LoadImageW(instance,MAKEINTRESOURCEW(IDI_LANLATCH),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED);
+    RegisterClassExW(&cls);
+    DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
     UINT initialDpi=GetDpiForSystem();
     RECT rect{0,0,MulDiv(clientW,initialDpi,96),MulDiv(clientH,initialDpi,96)};
     AdjustWindowRectExForDpi(&rect,style,FALSE,0,initialDpi);
@@ -285,5 +312,5 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     ShowWindow(h,show); UpdateWindow(h);
     MSG msg{};
     while (GetMessageW(&msg,nullptr,0,0)>0) { if (!IsDialogMessageW(h,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
-    CoUninitialize(); WSACleanup(); return (int)msg.wParam;
+    theme::shutdown(); CoUninitialize(); WSACleanup(); return (int)msg.wParam;
 }

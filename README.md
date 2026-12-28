@@ -1,6 +1,6 @@
 # LanLatch
 
-Tiny native Windows 10/11 FTP folder sharing for a trusted local network.
+Tiny native Windows 10/11 FTP folder sharing for a trusted local network. The app has an always-dark interface and the LanLatch icon is embedded in the executable and installer.
 
 ## Use
 
