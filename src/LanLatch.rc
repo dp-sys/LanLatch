@@ -8,14 +8,14 @@ STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Anonymous write access"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Anyone on the selected subnet can modify files in this folder. Start anyway?", -1, 12, 12, 205, 33
+    LTEXT "Anyone on the selected subnet can modify files in the writable folders. Start anyway?", -1, 12, 12, 205, 33
     PUSHBUTTON "Yes", IDYES, 111, 56, 50, 17
     DEFPUSHBUTTON "No", IDNO, 167, 56, 50, 17
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
@@ -26,11 +26,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "dp-sys"
             VALUE "FileDescription", "LanLatch - LAN FTP folder sharing"
-            VALUE "FileVersion", "1.1.0"
+            VALUE "FileVersion", "1.2.0"
             VALUE "InternalName", "LanLatch"
             VALUE "OriginalFilename", "LanLatch.exe"
             VALUE "ProductName", "LanLatch"
-            VALUE "ProductVersion", "1.1.0"
+            VALUE "ProductVersion", "1.2.0"
         END
     END
     BLOCK "VarFileInfo"

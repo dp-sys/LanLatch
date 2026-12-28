@@ -4,7 +4,9 @@ Tiny native Windows 10/11 FTP folder sharing for a trusted local network. The ap
 
 ## Use
 
-Install the MSI matching your PC (x86, x64, or ARM64). Launch LanLatch from Start, browse to a local folder, select its network interface and IPv4 address, choose permissions and login mode, and click Start. Connect with a passive-mode FTP client using the displayed address and the configured credentials. The QR code contains the FTP address only. The default control port is 2121. Passive ports are TCP 50000–50009. Up to 16 control sessions and 10 simultaneous passive negotiations are supported. Minimize to the notification area, or exit to stop sharing.
+Install the MSI matching your PC (x86, x64, or ARM64). Launch LanLatch from Start, choose one or more local folders, tick Write for each folder that should allow file changes, select the network interface and login mode, and click Start. All selected folders are readable. The folder list scrolls after four rows. Remove folders with the × button. Stop sharing before changing the selection or permissions.
+
+Connect with a passive-mode FTP client using the displayed address and the configured credentials. The FTP root lists the individual shared folders by name. Equal folder names receive numeric suffixes. Duplicate or overlapping physical folders are refused so the Write permissions cannot be bypassed through another share. The QR code contains the FTP address only. The default control port is 2121. Passive ports are TCP 50000–50009. Up to 16 control sessions and 10 simultaneous passive negotiations are supported. Minimize to the notification area, or exit to stop sharing.
 
 Use a Private network profile for the MSI's inbound firewall rule. The standalone EXE uses the host's existing firewall configuration. FTP sends credentials and data in cleartext. Use a trusted subnet and grant Write only when needed.
 
@@ -26,7 +28,7 @@ The script installs WiX 5.0.2 and its UI and Firewall extensions if needed. All 
 
 - Win32 window, system tray, DPI awareness, IP Helper interface discovery and address-change notifications.
 - Winsock control and passive listeners bound to the selected IPv4 address. Incoming connections are restricted to the interface subnet, with passive peers required to match the control connection IP. The selected address and prefix are checked when the network changes.
-- One worker per session, bounded passive listeners, UTF-8 filenames, 64-bit file positions, resume, MLSD/LIST, and read/write permission checks. Paths are validated relative to the shared folder. Reparse points, hard-linked files and unsafe names are excluded.
+- One worker per session, bounded passive listeners, UTF-8 filenames, 64-bit file positions, resume, MLSD/LIST, a virtual root and per-folder write checks. Paths are validated relative to the selected share. Reparse points, hard-linked files, unsafe names, and renames between shares are blocked.
 - Windows DPAPI protects the saved password. Failed logins are limited per client address.
 - QR encoding uses [Nayuki QR Code generator v1.8.0](https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c) under its MIT license included in the source.
 

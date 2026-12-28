@@ -55,11 +55,11 @@ void timeouts(SOCKET s) {
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&ms, sizeof(ms));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char*)&ms, sizeof(ms));
 }
-std::wstring finalPath(HANDLE h) {
-    DWORD n = GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+std::wstring finalPath(HANDLE h, DWORD volume = VOLUME_NAME_DOS) {
+    DWORD n = GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED | volume);
     if (!n) return {};
     std::wstring path(n, L'\0');
-    DWORD result = GetFinalPathNameByHandleW(h, path.data(), n, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    DWORD result = GetFinalPathNameByHandleW(h, path.data(), n, FILE_NAME_NORMALIZED | volume);
     if (!result || result >= n) return {};
     path.resize(result);
     return path;
@@ -74,6 +74,25 @@ bool safeName(const std::wstring& name) {
     if (base.size() == 4 && (base.substr(0, 3) == L"COM" || base.substr(0, 3) == L"LPT") &&
         (iswdigit(base[3]) || base[3] == 0x00b9 || base[3] == 0x00b2 || base[3] == 0x00b3)) return false;
     return true;
+}
+bool equalName(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.data(), (int)a.size(), b.data(), (int)b.size(), TRUE) == CSTR_EQUAL;
+}
+bool containsPath(const std::wstring& parent, const std::wstring& child) {
+    return child.size() >= parent.size() &&
+        CompareStringOrdinal(parent.data(), (int)parent.size(), child.data(), (int)parent.size(), TRUE) == CSTR_EQUAL &&
+        (child.size() == parent.size() || child[parent.size()] == L'\\');
+}
+std::wstring folderAlias(std::wstring path) {
+    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    auto index = path.find_last_of(L"\\/");
+    std::wstring name = path.substr(index == std::wstring::npos ? 0 : index + 1);
+    if (name.size() == 2 && name[1] == L':') name = name.substr(0, 1) + L" Drive";
+    if (name.size() > 220) {
+        name.resize(220);
+        if (name.back() >= 0xd800 && name.back() <= 0xdbff) name.pop_back();
+    }
+    return safeName(name) ? name : L"Share";
 }
 using Path = std::vector<std::wstring>;
 bool parsePath(const Path& cwd, const std::string& arg, Path& result) {
@@ -109,9 +128,11 @@ struct LockedPath {
     DWORD attributes = 0;
     explicit LockedPath(const std::wstring& root) : path(root) {}
     bool append(const std::wstring& segment) { if (path.size() + segment.size() + 2 > 32760) return false; if (path.back() != L'\\') path += L'\\'; path += segment; return true; }
+    // The first virtual path component identifies the root and never becomes a disk path.
     bool open(const Path& parts, DWORD access, DWORD disposition = OPEN_EXISTING, bool parentOnly = false) {
-        const size_t limit = parentOnly && !parts.empty() ? parts.size() - 1 : parts.size();
-        for (size_t i = 0; i < limit; ++i) {
+        if (parts.empty() || (parentOnly && parts.size() < 2)) return false;
+        const size_t limit = parentOnly ? parts.size() - 1 : parts.size();
+        for (size_t i = 1; i < limit; ++i) {
             if (!append(parts[i])) return false;
             bool last = i + 1 == limit && !parentOnly;
             Handle h(CreateFileW(path.c_str(), last ? access | FILE_READ_ATTRIBUTES : FILE_READ_ATTRIBUTES,
@@ -127,12 +148,15 @@ struct LockedPath {
                 item.h = h.h; h.h = INVALID_HANDLE_VALUE;
             } else parents.push_back(std::move(h));
         }
-        if (parentOnly) return !parts.empty() && append(parts.back());
-        if (parts.empty()) {
+        if (parentOnly) return append(parts.back());
+        if (parts.size() == 1) {
             item.h = CreateFileW(path.c_str(), access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-            attributes = FILE_ATTRIBUTE_DIRECTORY;
-            return item.valid();
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!item.valid() || !GetFileInformationByHandle(item.h, &info) ||
+                (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+            attributes = info.dwFileAttributes;
+            return directory();
         }
         return true;
     }
@@ -148,13 +172,14 @@ std::string dateText(const FILETIME& ft, bool machine) {
     }
     return buf;
 }
-std::string listLine(const WIN32_FIND_DATAW& info, const std::string& command) {
+std::string listLine(const WIN32_FIND_DATAW& info, const std::string& command, bool writable) {
     std::string name = utf8(info.cFileName);
     bool dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     auto size = (static_cast<unsigned long long>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     if (command == "NLST") return name + "\r\n";
     if (command == "MLSD") return std::string("type=") + (dir ? "dir" : "file") + ";size=" + std::to_string(size) + ";modify=" + dateText(info.ftLastWriteTime, true) + "; " + name + "\r\n";
-    return std::string(dir ? "drwxr-xr-x" : "-rw-r--r--") + " 1 owner group " + std::to_string(size) + " " + dateText(info.ftLastWriteTime, false) + " " + name + "\r\n";
+    return std::string(dir ? (writable ? "drwxr-xr-x" : "dr-xr-xr-x") : (writable ? "-rw-r--r--" : "-r--r--r--")) +
+        " 1 owner group " + std::to_string(size) + " " + dateText(info.ftLastWriteTime, false) + " " + name + "\r\n";
 }
 bool parseOffset(const std::string& s, LONGLONG& value) {
     if (s.empty()) return false;
@@ -167,6 +192,42 @@ bool parseOffset(const std::string& s, LONGLONG& value) {
 }
 }
 
+bool FtpServer::resolveFolders(const std::vector<SharedFolder>& folders, std::vector<Root>& output, std::wstring& error) {
+    if (folders.empty()) { error = L"Choose at least one folder to share."; return false; }
+    for (const auto& folder : folders) {
+        Root root;
+        root.handle = CreateFileW(folder.path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (root.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(root.handle, &info) ||
+            !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            error = L"Folder unavailable: " + folder.path; return false;
+        }
+        root.path = finalPath(root.handle);
+        root.identity = finalPath(root.handle, VOLUME_NAME_GUID);
+        if (root.path.empty() || root.identity.empty() || root.path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+            error = L"Choose a local folder: " + folder.path; return false;
+        }
+        while (!root.identity.empty() && root.identity.back() == L'\\') root.identity.pop_back();
+        for (const auto& other : output) {
+            if (containsPath(root.identity, other.identity) || containsPath(other.identity, root.identity)) {
+                error = L"Duplicate or overlapping folder: " + folder.path; return false;
+            }
+        }
+        std::wstring base = folderAlias(folder.path);
+        root.alias = base;
+        unsigned suffix = 2;
+        while (std::any_of(output.begin(), output.end(), [&](const Root& other) { return equalName(other.alias, root.alias); }))
+            root.alias = base + L" (" + std::to_wstring(suffix++) + L")";
+        root.write = folder.write;
+        output.push_back(std::move(root));
+    }
+    return true;
+}
+bool FtpServer::validateFolders(const std::vector<SharedFolder>& folders, std::wstring& error) {
+    std::vector<Root> opened;
+    return resolveFolders(folders, opened, error);
+}
 bool FtpServer::start(const Settings& settings, unsigned prefix, std::wstring& error) {
     if (active) return false;
     config = settings;
@@ -177,14 +238,8 @@ bool FtpServer::start(const Settings& settings, unsigned prefix, std::wstring& e
     }
     address = ip.S_un.S_addr;
     mask = htonl(0xffffffffu << (32 - prefix));
-    Handle folder(CreateFileW(config.folder.c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!folder.valid() || !GetFileInformationByHandle(folder.h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        error = L"Shared folder is unavailable."; return false;
-    }
-    root = finalPath(folder.h);
-    if (root.empty() || root.rfind(L"\\\\?\\UNC\\", 0) == 0) { error = L"Choose a local folder."; return false; }
+    std::vector<Root> opened;
+    if (!resolveFolders(config.folders, opened, error)) return false;
     Socket sock(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     BOOL exclusive = TRUE;
     if (sock.s == INVALID_SOCKET || setsockopt(sock.s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char*)&exclusive, sizeof(exclusive)) != 0) {
@@ -194,7 +249,6 @@ bool FtpServer::start(const Settings& settings, unsigned prefix, std::wstring& e
     if (bind(sock.s, (sockaddr*)&endpoint, sizeof(endpoint)) || listen(sock.s, SOMAXCONN)) {
         error = L"Cannot bind selected IP and port. Check availability."; return false;
     }
-    rootHandle = folder.h; folder.h = INVALID_HANDLE_VALUE;
     listener = sock.s; sock.s = INVALID_SOCKET;
     for (unsigned i = 0; i < 10; ++i) {
         Socket port(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
@@ -208,9 +262,9 @@ bool FtpServer::start(const Settings& settings, unsigned prefix, std::wstring& e
     }
     if (std::all_of(std::begin(passivePorts), std::end(passivePorts), [](SOCKET s) { return s == INVALID_SOCKET; })) {
         closesocket(listener); listener = INVALID_SOCKET;
-        CloseHandle(rootHandle); rootHandle = INVALID_HANDLE_VALUE;
         error = L"No passive ports available (50000-50009)."; return false;
     }
+    roots = std::move(opened);
     active = true;
     acceptThread = std::thread(&FtpServer::acceptLoop, this);
     return true;
@@ -221,7 +275,7 @@ void FtpServer::stop() {
     if (listener != INVALID_SOCKET) { closesocket(listener); listener = INVALID_SOCKET; }
     std::unique_lock<std::mutex> lock(mutex);
     finished.wait(lock, [this] { return count == 0; });
-    if (rootHandle != INVALID_HANDLE_VALUE) { CloseHandle(rootHandle); rootHandle = INVALID_HANDLE_VALUE; }
+    roots.clear();
     for (auto& port : passivePorts) {
         if (port != INVALID_SOCKET && port != 0) closesocket(port);
         port = INVALID_SOCKET;
@@ -304,6 +358,16 @@ void FtpServer::session(SOCKET control, ULONG peer) {
     bool logged = false, userOK = false, userSent = false;
     Path cwd, renameFrom;
     bool renamePending = false;
+    auto findRoot = [&](Path& parts) -> const Root* {
+        if (parts.empty()) return nullptr;
+        for (const auto& root : roots) {
+            if (equalName(parts.front(), root.alias)) {
+                parts.front() = root.alias;
+                return &root;
+            }
+        }
+        return nullptr;
+    };
     LONGLONG offset = 0;
     std::string pending;
     ULONGLONG last = GetTickCount64();
@@ -383,16 +447,37 @@ void FtpServer::session(SOCKET control, ULONG peer) {
         if (cmd == "REST") { if (parseOffset(arg, offset)) reply("350 Restart position accepted."); else { offset = 0; reply("501 Invalid restart position."); } continue; }
         if (cmd == "CDUP" || cmd == "XCUP") { if (!cwd.empty()) cwd.pop_back(); reply("250 Directory changed."); continue; }
         if (cmd == "CWD" || cmd == "XCWD") {
-            Path parts; LockedPath target(root);
-            if (parsePath(cwd, arg, parts) && target.open(parts, 0) && target.directory()) { cwd = parts; reply("250 Directory changed."); }
-            else reply("550 Directory unavailable.");
+            Path parts;
+            if (!parsePath(cwd, arg, parts)) { reply("550 Directory unavailable."); continue; }
+            const Root* root = findRoot(parts);
+            if (!parts.empty()) {
+                if (!root) { reply("550 Directory unavailable."); continue; }
+                LockedPath target(root->path);
+                if (!target.open(parts, 0) || !target.directory()) { reply("550 Directory unavailable."); continue; }
+            }
+            cwd = parts; reply("250 Directory changed.");
             continue;
         }
         if (cmd == "LIST" || cmd == "NLST" || cmd == "MLSD") {
-            if (!config.read) { reply("550 Read access disabled."); continue; }
             if (arg == "-a" || arg == "-l" || arg == "-al" || arg == "-la") arg.clear();
-            Path parts; LockedPath target(root);
-            if (!parsePath(cwd, arg, parts) || !target.open(parts, 0) || !target.directory()) { reply("550 Directory unavailable."); continue; }
+            Path parts;
+            if (!parsePath(cwd, arg, parts)) { reply("550 Directory unavailable."); continue; }
+            if (parts.empty()) {
+                Socket data(dataConnection()); if (data.s == INVALID_SOCKET) continue;
+                bool ok = true;
+                for (const auto& root : roots) {
+                    WIN32_FIND_DATAW fd{};
+                    fd.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+                    wcscpy_s(fd.cFileName, root.alias.c_str());
+                    GetFileTime(root.handle, nullptr, nullptr, &fd.ftLastWriteTime);
+                    if (!active || !sendText(data.s, listLine(fd, cmd, root.write))) { ok = false; break; }
+                }
+                data.reset(); reply(ok ? "226 Transfer complete." : "426 Transfer failed."); continue;
+            }
+            const Root* root = findRoot(parts);
+            if (!root) { reply("550 Directory unavailable."); continue; }
+            LockedPath target(root->path);
+            if (!target.open(parts, 0) || !target.directory()) { reply("550 Directory unavailable."); continue; }
             Socket data(dataConnection()); if (data.s == INVALID_SOCKET) continue;
             WIN32_FIND_DATAW fd{};
             std::wstring pattern = target.path + (target.path.back() == L'\\' ? L"*" : L"\\*");
@@ -402,31 +487,44 @@ void FtpServer::session(SOCKET control, ULONG peer) {
                 do {
                     if (!active) { ok = false; break; }
                     if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0 || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !safeName(fd.cFileName)) continue;
-                    if (!sendText(data.s, listLine(fd, cmd))) { ok = false; break; }
+                    if (!sendText(data.s, listLine(fd, cmd, root->write))) { ok = false; break; }
                 } while (FindNextFileW(find, &fd));
                 FindClose(find);
             }
             data.reset(); reply(ok ? "226 Transfer complete." : "426 Transfer failed."); continue;
         }
         if (cmd == "SIZE" || cmd == "MDTM" || cmd == "MLST") {
-            if (!config.read) { reply("550 Read access disabled."); continue; }
-            Path parts; LockedPath target(root); BY_HANDLE_FILE_INFORMATION info{};
-            if (!parsePath(cwd, arg, parts) || !target.open(parts, 0) || !GetFileInformationByHandle(target.item.h, &info)) { reply("550 File unavailable."); continue; }
+            Path parts; BY_HANDLE_FILE_INFORMATION info{};
+            if (!parsePath(cwd, arg, parts)) { reply("550 File unavailable."); continue; }
+            if (parts.empty()) {
+                info.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+                GetSystemTimeAsFileTime(&info.ftLastWriteTime);
+            } else {
+                const Root* root = findRoot(parts);
+                if (!root) { reply("550 File unavailable."); continue; }
+                LockedPath target(root->path);
+                if (!target.open(parts, 0) || !GetFileInformationByHandle(target.item.h, &info)) { reply("550 File unavailable."); continue; }
+            }
+            bool directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             auto size = (static_cast<unsigned long long>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-            if (cmd == "SIZE" && !target.directory()) reply("213 " + std::to_string(size));
+            if (cmd == "SIZE" && !directory) reply("213 " + std::to_string(size));
             else if (cmd == "MDTM") reply("213 " + dateText(info.ftLastWriteTime, true));
-            else if (cmd == "MLST") reply("250-Listing\r\n type=" + std::string(target.directory() ? "dir" : "file") + ";size=" + std::to_string(size) + ";modify=" + dateText(info.ftLastWriteTime, true) + "; " + ftpPath(parts) + "\r\n250 End");
+            else if (cmd == "MLST") reply("250-Listing\r\n type=" + std::string(directory ? "dir" : "file") + ";size=" + std::to_string(size) + ";modify=" + dateText(info.ftLastWriteTime, true) + "; " + ftpPath(parts) + "\r\n250 End");
             else reply("550 Not a file.");
             continue;
         }
         if (cmd == "RETR" || cmd == "STOR" || cmd == "APPE") {
             bool read = cmd == "RETR";
             LONGLONG restart = offset; offset = 0;
-            if ((read && !config.read) || (!read && !config.write)) { reply("550 Access disabled."); continue; }
-            Path parts; LockedPath target(root);
+            Path parts;
+            if (!parsePath(cwd, arg, parts) || parts.size() < 2) { reply("550 File unavailable."); continue; }
+            const Root* root = findRoot(parts);
+            if (!root) { reply("550 File unavailable."); continue; }
+            if (!read && !root->write) { reply("550 Write access disabled for this folder."); continue; }
+            LockedPath target(root->path);
             DWORD disposition = read ? OPEN_EXISTING : (restart ? OPEN_EXISTING : OPEN_ALWAYS);
             if (passive < 0) { reply("425 Use PASV or EPSV first."); continue; }
-            if (!parsePath(cwd, arg, parts) || parts.empty() || !target.open(parts, read ? GENERIC_READ : GENERIC_WRITE, disposition) || target.directory()) { reply("550 File unavailable."); continue; }
+            if (!target.open(parts, read ? GENERIC_READ : GENERIC_WRITE, disposition) || target.directory()) { reply("550 File unavailable."); continue; }
             LARGE_INTEGER position{}, length{}; position.QuadPart = cmd == "APPE" ? 0 : restart;
             if (!GetFileSizeEx(target.item.h, &length) || (restart > length.QuadPart) ||
                 !SetFilePointerEx(target.item.h, position, nullptr, cmd == "APPE" ? FILE_END : FILE_BEGIN)) { reply("550 Invalid file position."); continue; }
@@ -451,9 +549,13 @@ void FtpServer::session(SOCKET control, ULONG peer) {
             data.reset(); reply(ok && active ? "226 Transfer complete." : "426 Transfer failed."); continue;
         }
         if (cmd == "MKD" || cmd == "XMKD" || cmd == "RMD" || cmd == "XRMD" || cmd == "DELE" || cmd == "RNFR" || cmd == "RNTO") {
-            if (!config.write) { reply("550 Write access disabled."); continue; }
-            Path parts; LockedPath target(root);
-            if (!parsePath(cwd, arg, parts) || parts.empty()) { reply("550 Invalid path."); continue; }
+            bool hadRename = renamePending;
+            renamePending = false;
+            Path parts;
+            if (!parsePath(cwd, arg, parts) || parts.size() < 2) { reply("550 Invalid path."); continue; }
+            const Root* root = findRoot(parts);
+            if (!root || !root->write) { reply("550 Write access disabled for this folder."); continue; }
+            LockedPath target(root->path);
             if (cmd == "MKD" || cmd == "XMKD") {
                 if (target.open(parts, 0, OPEN_EXISTING, true) && CreateDirectoryW(target.path.c_str(), nullptr)) reply("257 \"" + ftpPath(parts) + "\" created.");
                 else reply("550 Cannot create directory.");
@@ -461,9 +563,9 @@ void FtpServer::session(SOCKET control, ULONG peer) {
                 renamePending = target.open(parts, DELETE); renameFrom = parts;
                 reply(renamePending ? "350 Send RNTO." : "550 File unavailable.");
             } else if (cmd == "RNTO") {
-                if (!renamePending) { reply("503 Send RNFR first."); continue; }
-                renamePending = false;
-                LockedPath source(root);
+                if (!hadRename) { reply("503 Send RNFR first."); continue; }
+                if (!equalName(renameFrom.front(), root->alias)) { reply("550 Renaming across shares is disabled."); continue; }
+                LockedPath source(root->path);
                 if (!source.open(renameFrom, DELETE) || !target.open(parts, 0, OPEN_EXISTING, true)) { reply("550 Invalid rename."); continue; }
                 size_t bytes = target.path.size() * sizeof(wchar_t);
                 std::vector<unsigned char> buffer(sizeof(FILE_RENAME_INFO) + bytes);

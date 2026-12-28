@@ -14,7 +14,8 @@ constexpr COLORREF muted = RGB(151, 166, 185);
 constexpr COLORREF disabled = RGB(109, 125, 145);
 constexpr COLORREF accent = RGB(45, 185, 227);
 constexpr COLORREF activeBlue = RGB(6, 112, 164);
-constexpr COLORREF activeRed = RGB(149, 53, 65);
+constexpr COLORREF activeGreen = RGB(117, 218, 161);
+constexpr COLORREF activeRed = RGB(245, 133, 140);
 constexpr COLORREF hover = RGB(38, 53, 71);
 constexpr COLORREF selection = RGB(26, 66, 88);
 HBRUSH canvasBrush, fieldBrush;
@@ -91,18 +92,24 @@ void drawButton(HWND hwnd, HDC dc) {
             LineTo(dc, mark.left + px(hwnd, 12), mark.top + px(hwnd, 4));
             SelectObject(dc, old); DeleteObject(pen);
         }
-        r.left += px(hwnd, 23);
-        label(hwnd, dc, r, title.c_str(), enabled ? text : disabled, DT_LEFT | DT_END_ELLIPSIS);
+        RECT caption = r; caption.left += px(hwnd, 23);
+        if (caption.left < caption.right)
+            label(hwnd, dc, caption, title.c_str(), enabled ? text : disabled, DT_LEFT | DT_END_ELLIPSIS);
         if (focused) { InflateRect(&r, -1, -1); DrawFocusRect(dc, &r); }
         return;
     }
-    bool primary = (title == L"Start" || title == L"Stop" || type == BS_DEFPUSHBUTTON);
-    COLORREF base = primary ? (title == L"Stop" ? activeRed : activeBlue) : field;
+    bool start = title == L"Start", stop = title == L"Stop";
+    bool primary = start || stop || type == BS_DEFPUSHBUTTON;
+    COLORREF base = start ? activeGreen : stop ? activeRed : primary ? activeBlue : field;
     if (!enabled) base = field;
+    else if (start && pressed) base = RGB(86, 187, 135);
+    else if (stop && pressed) base = RGB(209, 104, 113);
+    else if (start && hot) base = RGB(139, 229, 179);
+    else if (stop && hot) base = RGB(250, 156, 162);
     else if (hot && !primary) base = hover;
     else if (pressed) base = selection;
     shape(dc, r, base, enabled && (focused || hot) ? accent : border, px(hwnd, 6));
-    label(hwnd, dc, r, title.c_str(), enabled ? text : disabled, DT_CENTER | DT_END_ELLIPSIS);
+    label(hwnd, dc, r, title.c_str(), enabled ? (start || stop ? canvas : text) : disabled, DT_CENTER | DT_END_ELLIPSIS);
     if (focused) { InflateRect(&r, -px(hwnd, 3), -px(hwnd, 3)); DrawFocusRect(dc, &r); }
 }
 void drawCombo(HWND hwnd, HDC dc) {
@@ -149,7 +156,17 @@ LRESULT CALLBACK paintedControl(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PT
     }
     return result;
 }
-LRESULT CALLBACK editControl(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+LRESULT CALLBACK editControl(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR folderPath) {
+    if (folderPath && GetFocus() != hwnd && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd,&ps) : (HDC)w;
+        RECT r{}; GetClientRect(hwnd,&r); fill(dc,r,field);
+        r.left += px(hwnd,4); r.right -= px(hwnd,4);
+        auto path = value(hwnd);
+        label(hwnd,dc,r,path.c_str(),text,DT_LEFT|DT_PATH_ELLIPSIS|DT_NOPREFIX);
+        if (msg == WM_PAINT) EndPaint(hwnd,&ps);
+        return 0;
+    }
     if (msg == WM_NCPAINT) {
         HDC dc = GetWindowDC(hwnd);
         RECT r{}; GetWindowRect(hwnd, &r); OffsetRect(&r, -r.left, -r.top);
@@ -163,6 +180,42 @@ LRESULT CALLBACK editControl(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, 
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE)
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editControl, 1);
+    return result;
+}
+void drawScrollbar(HWND hwnd, HDC dc) {
+    RECT r{}; GetClientRect(hwnd, &r);
+    fill(dc, r, canvas);
+    SCROLLBARINFO info{sizeof(info)};
+    if (!GetScrollBarInfo(hwnd, OBJID_CLIENT, &info)) return;
+    int inset = px(hwnd, 2);
+    RECT track{r.left + inset, r.top + info.dxyLineButton, r.right - inset, r.bottom - info.dxyLineButton};
+    shape(dc, track, field, field, px(hwnd, 4));
+    RECT thumb{track.left, info.xyThumbTop, track.right, info.xyThumbBottom};
+    if (thumb.bottom > thumb.top) shape(dc, thumb, muted, border, px(hwnd, 4));
+    int x = (r.left + r.right) / 2, top = r.top + info.dxyLineButton / 2, bottom = r.bottom - info.dxyLineButton / 2;
+    HPEN pen = CreatePen(PS_SOLID, 1, muted);
+    HGDIOBJ old = SelectObject(dc, pen);
+    int arrow = px(hwnd, 3);
+    MoveToEx(dc,x-arrow,top+1,nullptr); LineTo(dc,x,top-arrow); LineTo(dc,x+arrow,top+1);
+    MoveToEx(dc,x-arrow,bottom-1,nullptr); LineTo(dc,x,bottom+arrow); LineTo(dc,x+arrow,bottom-1);
+    SelectObject(dc,old); DeleteObject(pen);
+}
+LRESULT CALLBACK scrollControl(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd,&ps) : (HDC)w;
+        drawScrollbar(hwnd,dc);
+        if (msg == WM_PAINT) EndPaint(hwnd,&ps);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    LRESULT result = DefSubclassProc(hwnd,msg,w,l);
+    switch(msg) {
+    case SBM_SETSCROLLINFO: case SBM_SETPOS: case SBM_SETRANGE: case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_SIZE:
+        InvalidateRect(hwnd,nullptr,FALSE); break;
+    case WM_NCDESTROY: RemoveWindowSubclass(hwnd,scrollControl,1); break;
+    }
     return result;
 }
 INT_PTR CALLBACK warningProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
@@ -220,8 +273,12 @@ void control(HWND hwnd) {
     } else if (_wcsicmp(cls, L"EDIT") == 0) {
         SetWindowTheme(hwnd, L"DarkMode_CFD", nullptr);
         SetWindowSubclass(hwnd, editControl, 1, 0);
+    } else if (_wcsicmp(cls, L"SCROLLBAR") == 0) {
+        SetWindowTheme(hwnd,L"DarkMode_Explorer",nullptr);
+        SetWindowSubclass(hwnd,scrollControl,1,0);
     }
 }
+void folderPath(HWND hwnd) { SetWindowSubclass(hwnd,editControl,1,1); }
 LRESULT colors(UINT message, WPARAM w, LPARAM l) {
     HDC dc = (HDC)w;
     HWND hwnd = (HWND)l;

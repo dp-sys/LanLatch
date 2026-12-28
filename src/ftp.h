@@ -10,11 +10,18 @@
 #include <thread>
 #include <condition_variable>
 #include <unordered_map>
+#include <vector>
+#include <utility>
 
+struct SharedFolder {
+    std::wstring path;
+    bool write = false;
+};
 struct Settings {
-    std::wstring folder, adapter, ip, username = L"user", password;
+    std::vector<SharedFolder> folders;
+    std::wstring adapter, ip, username = L"user", password;
     unsigned short port = 2121;
-    bool read = true, write = false, anonymous = true;
+    bool anonymous = true;
 };
 std::string utf8(const std::wstring& value);
 std::wstring wide(const std::string& value);
@@ -23,6 +30,7 @@ class FtpServer {
 public:
     ~FtpServer() { stop(); }
     bool start(const Settings& settings, unsigned prefix, std::wstring& error);
+    static bool validateFolders(const std::vector<SharedFolder>& folders, std::wstring& error);
     void stop();
     bool running() const { return active.load(); }
     unsigned clients() const { return count.load(); }
@@ -31,9 +39,22 @@ private:
     void session(SOCKET control, ULONG peer);
     bool allowed(ULONG peer) const;
     bool login(ULONG peer, bool valid);
+    struct Root {
+        std::wstring path, identity, alias;
+        bool write = false;
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        Root() = default;
+        Root(const Root&) = delete;
+        Root& operator=(const Root&) = delete;
+        Root(Root&& other) noexcept : path(std::move(other.path)), identity(std::move(other.identity)),
+            alias(std::move(other.alias)), write(other.write), handle(other.handle) {
+            other.handle = INVALID_HANDLE_VALUE;
+        }
+        ~Root() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    };
+    static bool resolveFolders(const std::vector<SharedFolder>& folders, std::vector<Root>& output, std::wstring& error);
     Settings config;
-    std::wstring root;
-    HANDLE rootHandle = INVALID_HANDLE_VALUE;
+    std::vector<Root> roots;
     SOCKET listener = INVALID_SOCKET;
     SOCKET passivePorts[10]{};
     bool passiveUsed[10]{};

@@ -9,10 +9,14 @@
 #include <iphlpapi.h>
 #include <vector>
 #include <algorithm>
+#include <array>
+#include <windowsx.h>
 
 namespace {
 constexpr UINT TrayMessage = WM_APP + 1, NetworkMessage = WM_APP + 2;
-enum { Folder = 100, Browse, Interface, Port, Read, Write, Anonymous, PasswordMode, Username, Password, Start, Address, Status, Copy, TrayOpen, TrayExit };
+enum { ChooseFolders = 100, FolderHeading, EmptyFolders, FolderScroll, Interface, Port,
+    Anonymous, PasswordMode, Username, Password, Start, Address, Status, Copy, TrayOpen, TrayExit,
+    RowPath = 200, RowWrite = 210, RowRemove = 220 };
 struct Adapter { std::wstring name, id, ip; unsigned prefix; };
 HWND window;
 HFONT font;
@@ -25,7 +29,13 @@ std::vector<Adapter> adapters;
 uint8_t qr[qrcodegen_BUFFER_LEN_MAX]{};
 bool qrReady = false;
 bool trayAdded = false;
-const int clientW = 320, clientH = 420;
+const int clientW = 320, clientH = 545;
+constexpr int visibleRows = 4, rowTop = 65, rowHeight = 25;
+struct FolderRow { HWND path, write, remove; };
+std::array<FolderRow, visibleRows> rows{};
+int folderOffset = 0;
+int displayedRows() { return std::clamp((int)saved.folders.size(), 1, visibleRows); }
+int contentShift() { return (visibleRows - displayedRows()) * rowHeight; }
 
 HWND control(int id) { return GetDlgItem(window, id); }
 int scale(int x) { return MulDiv(x, dpi, 96); }
@@ -39,28 +49,72 @@ bool checked(int id) { return SendMessageW(control(id), BM_GETCHECK, 0, 0) == BS
 void check(int id, bool state) { SendMessageW(control(id), BM_SETCHECK, state ? BST_CHECKED : BST_UNCHECKED, 0); }
 struct Widget { int id; const wchar_t* cls; const wchar_t* title; DWORD style; int x, y, w, h; };
 const Widget widgets[] = {
-    {0,L"STATIC",L"Shared folder",0,10,8,300,18},
-    {Folder,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,10,27,228,25},
-    {Browse,L"BUTTON",L"Browse...",WS_TABSTOP|BS_PUSHBUTTON,244,27,66,25},
-    {0,L"STATIC",L"Network interface (IPv4)",0,10,59,300,18},
-    {Interface,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,10,78,300,160},
-    {0,L"STATIC",L"Port",0,10,113,34,20},
-    {Port,L"EDIT",L"2121",WS_TABSTOP|WS_BORDER|ES_NUMBER,45,110,64,24},
-    {Read,L"BUTTON",L"Read",WS_TABSTOP|BS_AUTOCHECKBOX,124,110,75,24},
-    {Write,L"BUTTON",L"Write",WS_TABSTOP|BS_AUTOCHECKBOX,210,110,95,24},
-    {Anonymous,L"BUTTON",L"Anonymous",WS_TABSTOP|WS_GROUP|BS_AUTORADIOBUTTON,10,142,130,23},
-    {PasswordMode,L"BUTTON",L"Password",WS_TABSTOP|BS_AUTORADIOBUTTON,153,142,130,23},
-    {0,L"STATIC",L"Username",WS_GROUP,10,174,77,18},
-    {Username,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,92,170,218,24},
-    {0,L"STATIC",L"Password",0,10,204,77,18},
-    {Password,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL,92,200,218,24},
-    {Start,L"BUTTON",L"Start",WS_TABSTOP|BS_DEFPUSHBUTTON,10,234,300,30},
-    {Address,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_READONLY|ES_AUTOHSCROLL,10,273,242,24},
-    {Copy,L"BUTTON",L"Copy",WS_TABSTOP|BS_PUSHBUTTON,258,273,52,24},
-    {Status,L"STATIC",L"Stopped",SS_LEFT,10,397,300,20}
+    {ChooseFolders,L"BUTTON",L"Choose folders to share",WS_TABSTOP|BS_PUSHBUTTON,10,10,300,30},
+    {FolderHeading,L"STATIC",L"Sharing folders",0,10,46,205,18},
+    {0,L"STATIC",L"Write",SS_CENTER,229,46,40,18},
+    {EmptyFolders,L"STATIC",L"No folders selected",0,10,68,216,20},
+    {FolderScroll,L"SCROLLBAR",L"",SBS_VERT,296,rowTop,14,rowHeight*visibleRows},
+    {0,L"STATIC",L"Network interface (IPv4)",0,10,172,300,18},
+    {Interface,L"COMBOBOX",L"",WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,10,191,300,160},
+    {0,L"STATIC",L"Port",0,10,227,34,20},
+    {Port,L"EDIT",L"2121",WS_TABSTOP|WS_BORDER|ES_NUMBER,45,224,64,24},
+    {Anonymous,L"BUTTON",L"Anonymous",WS_TABSTOP|WS_GROUP|BS_AUTORADIOBUTTON,119,224,102,24},
+    {PasswordMode,L"BUTTON",L"Password",WS_TABSTOP|BS_AUTORADIOBUTTON,222,224,88,24},
+    {0,L"STATIC",L"Username",WS_GROUP,10,260,77,18},
+    {Username,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,92,256,218,24},
+    {0,L"STATIC",L"Password",0,10,290,77,18},
+    {Password,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL,92,286,218,24},
+    {Start,L"BUTTON",L"Start",WS_TABSTOP|BS_DEFPUSHBUTTON,10,318,300,31},
+    {Address,L"EDIT",L"",WS_TABSTOP|WS_BORDER|ES_READONLY|ES_AUTOHSCROLL,10,358,242,24},
+    {Copy,L"BUTTON",L"Copy",WS_TABSTOP|BS_PUSHBUTTON,258,358,52,24},
+    {Status,L"STATIC",L"Stopped",SS_LEFT,10,510,300,32}
 };
 std::vector<HWND> handles;
+void createFolderRows() {
+    auto make = [](const wchar_t* cls, const wchar_t* title, DWORD style, int id) {
+        HWND h = CreateWindowExW(0, cls, title, WS_CHILD | WS_TABSTOP | style, 0,0,0,0,
+            window, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        theme::control(h);
+        return h;
+    };
+    for (int i = 0; i < visibleRows; ++i) {
+        rows[i] = {
+            make(L"EDIT", L"", WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, RowPath + i),
+            make(L"BUTTON", L"Write", BS_AUTOCHECKBOX, RowWrite + i),
+            make(L"BUTTON", L"\u00d7", BS_PUSHBUTTON, RowRemove + i)
+        };
+        theme::folderPath(rows[i].path);
+    }
+}
+void renderFolderRows() {
+    int count = (int)saved.folders.size();
+    folderOffset = std::clamp(folderOffset, 0, std::max(0, count - visibleRows));
+    for (int i = 0; i < visibleRows; ++i) {
+        auto& row = rows[i];
+        bool visible = folderOffset + i < count;
+        if (visible) {
+            const auto& folder = saved.folders[folderOffset + i];
+            SetWindowTextW(row.path, folder.path.c_str());
+            SendMessageW(row.path, EM_SETSEL, 0, 0);
+            InvalidateRect(row.path,nullptr,FALSE);
+            SendMessageW(row.write, BM_SETCHECK, folder.write ? BST_CHECKED : BST_UNCHECKED, 0);
+            EnableWindow(row.write, !server.running());
+            EnableWindow(row.remove, !server.running());
+        }
+        for (HWND h : {row.path, row.write, row.remove}) ShowWindow(h, visible ? SW_SHOW : SW_HIDE);
+    }
+    SCROLLINFO scroll{sizeof(scroll), SIF_RANGE | SIF_PAGE | SIF_POS};
+    scroll.nMin = 0; scroll.nMax = std::max(0, count - 1); scroll.nPage = visibleRows; scroll.nPos = folderOffset;
+    SetScrollInfo(control(FolderScroll), SB_CTL, &scroll, TRUE);
+    ShowWindow(control(FolderScroll), count > visibleRows ? SW_SHOW : SW_HIDE);
+    ShowWindow(control(EmptyFolders), count == 0 ? SW_SHOW : SW_HIDE);
+}
+void scrollFolders(int position) {
+    int next = std::clamp(position, 0, std::max(0, (int)saved.folders.size() - visibleRows));
+    if (next != folderOffset) { folderOffset = next; renderFolderRows(); }
+}
 void layout() {
+    int shift = contentShift();
     HFONT previous = font;
     font = CreateFontW(-MulDiv(9, dpi, 72),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
     for (size_t i=0;i<handles.size();++i) {
@@ -70,9 +124,29 @@ void layout() {
             SendMessageW(handles[i], CB_SETITEMHEIGHT, (WPARAM)-1, scale(24));
             SendMessageW(handles[i], CB_SETITEMHEIGHT, 0, scale(23));
         }
-        MoveWindow(handles[i],scale(w.x),scale(w.y),scale(w.w),scale(w.h),TRUE);
+        MoveWindow(handles[i],scale(w.x),scale(w.y >= 172 ? w.y - shift : w.y),scale(w.w),scale(w.h),TRUE);
     }
+    for (int i = 0; i < visibleRows; ++i) {
+        int y = rowTop + i * rowHeight;
+        const auto& row = rows[i];
+        for (HWND h : {row.path,row.write,row.remove}) SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
+        MoveWindow(row.path,scale(10),scale(y),scale(218),scale(23),TRUE);
+        MoveWindow(row.write,scale(241),scale(y),scale(20),scale(23),TRUE);
+        MoveWindow(row.remove,scale(269),scale(y),scale(25),scale(23),TRUE);
+    }
+    renderFolderRows();
     if (previous) DeleteObject(previous);
+    RECT desired{0,0,scale(clientW),scale(clientH-shift)};
+    AdjustWindowRectExForDpi(&desired,GetWindowLongW(window,GWL_STYLE),FALSE,GetWindowLongW(window,GWL_EXSTYLE),dpi);
+    RECT current{}; GetWindowRect(window,&current);
+    int width=desired.right-desired.left, height=desired.bottom-desired.top;
+    if (current.right-current.left!=width || current.bottom-current.top!=height) {
+        MONITORINFO monitor{sizeof(monitor)};
+        LONG y=current.top;
+        if (GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor) && current.bottom<=monitor.rcWork.bottom)
+            y=std::max(monitor.rcWork.top,std::min(y,monitor.rcWork.bottom-height));
+        SetWindowPos(window,nullptr,current.left,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+    }
     InvalidateRect(window,nullptr,TRUE);
 }
 std::vector<Adapter> enumerate() {
@@ -106,7 +180,8 @@ void mode() {
 }
 void updateRunning() {
     bool run = server.running();
-    for (int id : {Folder,Browse,Interface,Port,Read,Write,Anonymous,PasswordMode}) EnableWindow(control(id), !run);
+    for (int id : {ChooseFolders,Interface,Port,Anonymous,PasswordMode}) EnableWindow(control(id), !run);
+    renderFolderRows();
     mode(); EnableWindow(control(Copy),run);
     set(Start,run ? L"Stop" : L"Start");
     if (!run) { qrReady = false; set(Address,L""); status(L"Stopped"); }
@@ -140,8 +215,8 @@ void refresh(bool initial = false) {
 }
 void CALLBACK addressChanged(PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) { PostMessageW(window,NetworkMessage,0,0); }
 bool gather() {
-    saved.folder=get(Folder); saved.username=get(Username); saved.password=get(Password);
-    saved.read=checked(Read); saved.write=checked(Write); saved.anonymous=checked(Anonymous);
+    saved.username=get(Username); saved.password=get(Password);
+    saved.anonymous=checked(Anonymous);
     int i=selection();
     if (i>=0 && i<(int)adapters.size()) { saved.adapter=adapters[i].id; saved.ip=adapters[i].ip; }
     std::wstring p=get(Port); wchar_t* end=nullptr; unsigned long n=wcstoul(p.c_str(),&end,10);
@@ -154,11 +229,10 @@ void start() {
     if (!gather()) { status(L"Enter a valid port (1-65535)."); return; }
     int i=selection();
     if (i<0 || i>=(int)adapters.size()) { status(L"Choose an available network interface."); return; }
-    DWORD attrs=GetFileAttributesW(saved.folder.c_str());
-    if (saved.folder.empty() || attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)) { status(L"Choose an existing folder."); return; }
-    if (!saved.read && !saved.write) { status(L"Enable Read or Write access."); return; }
+    if (saved.folders.empty()) { status(L"Choose at least one folder to share."); return; }
     if (!saved.anonymous && (saved.username.empty() || saved.password.empty())) { status(L"Enter a username and password."); return; }
-    if (saved.anonymous && saved.write && !theme::warnAnonymousWrite(window)) return;
+    bool anyWrite = std::any_of(saved.folders.begin(), saved.folders.end(), [](const SharedFolder& folder) { return folder.write; });
+    if (saved.anonymous && anyWrite && !theme::warnAnonymousWrite(window)) return;
     std::wstring error;
     if (!server.start(saved,adapters[i].prefix,error)) { status(error); return; }
     std::wstring url=L"ftp://"+saved.ip+L":"+std::to_wstring(saved.port);
@@ -170,15 +244,38 @@ void start() {
     else status(L"Running on selected subnet.");
 }
 void browse() {
-    IFileDialog* dialog=nullptr;
+    IFileOpenDialog* dialog=nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
-        dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST);
+        dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_ALLOWMULTISELECT);
+        dialog->SetTitle(L"Choose folders to share");
         if (SUCCEEDED(dialog->Show(window))) {
-            IShellItem* item=nullptr;
-            if (SUCCEEDED(dialog->GetResult(&item))) {
-                PWSTR path=nullptr;
-                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) { set(Folder,path); CoTaskMemFree(path); }
-                item->Release();
+            IShellItemArray* items=nullptr;
+            if (SUCCEEDED(dialog->GetResults(&items))) {
+                DWORD count=0; items->GetCount(&count);
+                bool added = false;
+                std::wstring error;
+                std::vector<SharedFolder> valid;
+                for (const auto& folder : saved.folders) {
+                    std::wstring why;
+                    if (FtpServer::validateFolders({folder},why)) valid.push_back(folder);
+                }
+                for (DWORD i=0; i<count; ++i) {
+                    IShellItem* item=nullptr;
+                    if (FAILED(items->GetItemAt(i,&item))) continue;
+                    PWSTR path=nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {
+                        valid.push_back({path,false});
+                        std::wstring why;
+                        if (FtpServer::validateFolders(valid,why)) { saved.folders.push_back(valid.back()); added=true; }
+                        else { valid.pop_back(); error=why; }
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+                items->Release();
+                if (added) folderOffset=std::max(0,(int)saved.folders.size()-visibleRows);
+                layout();
+                status(error.empty() ? L"Stopped" : error);
             }
         }
         dialog->Release();
@@ -207,9 +304,9 @@ void restore() { ShowWindow(window,SW_RESTORE); SetForegroundWindow(window); }
 void paint() {
     PAINTSTRUCT ps; HDC dc=BeginPaint(window,&ps);
     if (qrReady) {
-        int size=qrcodegen_getSize(qr), unit=scale(92)/(size+8);
+        int size=qrcodegen_getSize(qr), unit=scale(115)/(size+8);
         unit=std::max(1,unit);
-        int area=(size+8)*unit, left=(scale(clientW)-area)/2, top=scale(301)+(scale(94)-area)/2;
+        int area=(size+8)*unit, left=(scale(clientW)-area)/2, top=scale(386-contentShift())+(scale(120)-area)/2;
         RECT rect{left,top,left+area,top+area}; FillRect(dc,&rect,(HBRUSH)GetStockObject(WHITE_BRUSH));
         for (int y=0;y<size;++y) for (int x=0;x<size;++x) if (qrcodegen_getModule(qr,x,y)) {
             RECT cell{left+(x+4)*unit,top+(y+4)*unit,left+(x+5)*unit,top+(y+5)*unit};
@@ -229,16 +326,16 @@ LRESULT CALLBACK procedure(HWND h,UINT message,WPARAM w,LPARAM l) {
             HWND c=CreateWindowExW(0,item.cls,item.title,WS_CHILD|WS_VISIBLE|item.style,0,0,0,0,h,(HMENU)(INT_PTR)item.id,GetModuleHandleW(nullptr),nullptr);
             handles.push_back(c);
             theme::control(c);
+            if (item.id == FolderHeading) createFolderRows();
         }
-        layout(); saved=loadSettings();
-        set(Folder,saved.folder); set(Port,std::to_wstring(saved.port)); set(Username,saved.username); set(Password,saved.password);
+        saved=loadSettings(); layout();
+        set(Port,std::to_wstring(saved.port)); set(Username,saved.username); set(Password,saved.password);
         for (int id : {Username,Password}) SendMessageW(control(id),EM_SETLIMITTEXT,256,0);
-        check(Read,saved.read); check(Write,saved.write); check(Anonymous,saved.anonymous); check(PasswordMode,!saved.anonymous);
+        check(Anonymous,saved.anonymous); check(PasswordMode,!saved.anonymous);
         updateRunning(); refresh(true);
-        if (!saved.folder.empty()) {
-            DWORD attrs = GetFileAttributesW(saved.folder.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
-                status(L"Saved folder is missing. Choose a folder.");
+        if (!saved.folders.empty()) {
+            std::wstring error;
+            if (!FtpServer::validateFolders(saved.folders,error)) status(error);
         }
         if (NotifyUnicastIpAddressChange(AF_INET,addressChanged,nullptr,FALSE,&notify)!=NO_ERROR) notify=nullptr;
         SetTimer(h,1,2000,nullptr); addTray(); return 0;
@@ -257,8 +354,25 @@ LRESULT CALLBACK procedure(HWND h,UINT message,WPARAM w,LPARAM l) {
         break;
     }
     case WM_COMMAND:
+        if (HIWORD(w)==BN_CLICKED && !server.running()) {
+            int id=LOWORD(w);
+            if (id>=RowWrite && id<RowWrite+visibleRows) {
+                int index=folderOffset+id-RowWrite;
+                if (index<(int)saved.folders.size()) saved.folders[index].write=checked(id);
+                return 0;
+            }
+            if (id>=RowRemove && id<RowRemove+visibleRows) {
+                int index=folderOffset+id-RowRemove;
+                if (index<(int)saved.folders.size()) {
+                    saved.folders.erase(saved.folders.begin()+index);
+                    layout(); status(L"Stopped");
+                    if (index>=(int)saved.folders.size()) SetFocus(control(ChooseFolders));
+                }
+                return 0;
+            }
+        }
         switch(LOWORD(w)) {
-        case Browse: browse(); break;
+        case ChooseFolders: if (!server.running()) browse(); break;
         case Anonymous: case PasswordMode: mode(); break;
         case Start: start(); break;
         case Copy: copyAddress(); break;
@@ -267,6 +381,32 @@ LRESULT CALLBACK procedure(HWND h,UINT message,WPARAM w,LPARAM l) {
         case Interface: if (HIWORD(w)==CBN_SELCHANGE) { gather(); status(L"Stopped"); } break;
         }
         return 0;
+    case WM_VSCROLL:
+        if ((HWND)l==control(FolderScroll)) {
+            SCROLLINFO info{sizeof(info),SIF_TRACKPOS};
+            GetScrollInfo(control(FolderScroll),SB_CTL,&info);
+            switch (LOWORD(w)) {
+            case SB_LINEUP: scrollFolders(folderOffset-1); break;
+            case SB_LINEDOWN: scrollFolders(folderOffset+1); break;
+            case SB_PAGEUP: scrollFolders(folderOffset-visibleRows); break;
+            case SB_PAGEDOWN: scrollFolders(folderOffset+visibleRows); break;
+            case SB_TOP: scrollFolders(0); break;
+            case SB_BOTTOM: scrollFolders((int)saved.folders.size()); break;
+            case SB_THUMBPOSITION: case SB_THUMBTRACK: scrollFolders(info.nTrackPos); break;
+            }
+            return 0;
+        }
+        break;
+    case WM_MOUSEWHEEL: {
+        POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)}; ScreenToClient(h,&point);
+        if (point.y>=scale(rowTop) && point.y<scale(rowTop+rowHeight*displayedRows())) {
+            static int delta=0;
+            delta+=GET_WHEEL_DELTA_WPARAM(w);
+            scrollFolders(folderOffset-delta/WHEEL_DELTA); delta%=WHEEL_DELTA;
+            return 0;
+        }
+        break;
+    }
     case WM_SIZE: if (w==SIZE_MINIMIZED && trayAdded) ShowWindow(h,SW_HIDE); return 0;
     case TrayMessage:
         if (l==WM_LBUTTONDBLCLK || l==WM_LBUTTONUP) restore();

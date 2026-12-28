@@ -46,13 +46,25 @@ std::wstring decrypt(const std::wstring& value) {
 }
 Settings loadSettings() {
     Settings s; auto path = iniPath(); if (path.empty()) return s;
-    s.folder = read(path, L"Folder");
+    auto countText = read(path, L"FolderCount");
+    if (countText.empty()) {
+        // Migrate the single-folder settings from older versions.
+        auto folder = read(path, L"Folder");
+        if (!folder.empty()) s.folders.push_back({folder, read(path, L"Write", L"0") == L"1"});
+    } else {
+        wchar_t* end = nullptr;
+        auto count = wcstoull(countText.c_str(), &end, 10);
+        if (end && !*end) for (unsigned long long i = 0; i < count; ++i) {
+            auto key = std::to_wstring(i);
+            auto folder = read(path, (L"Folder" + key).c_str());
+            if (folder.empty()) break;
+            s.folders.push_back({folder, read(path, (L"Write" + key).c_str(), L"0") == L"1"});
+        }
+    }
     s.adapter = read(path, L"Adapter"); s.ip = read(path, L"IP");
     s.username = read(path, L"Username", L"user"); s.password = decrypt(read(path, L"Password"));
     unsigned long port = wcstoul(read(path, L"Port", L"2121").c_str(), nullptr, 10);
     if (port > 0 && port <= 65535) s.port = (unsigned short)port;
-    s.read = read(path, L"Read", L"1") == L"1";
-    s.write = read(path, L"Write", L"0") == L"1";
     s.anonymous = read(path, L"Anonymous", L"1") == L"1";
     return s;
 }
@@ -60,11 +72,24 @@ bool saveSettings(const Settings& s) {
     auto path = iniPath(); if (path.empty()) return false;
     std::wstring encrypted = encrypt(s.password);
     if (!s.password.empty() && encrypted.empty()) return false;
-    // Initialize as UTF-16 so the Windows profile API preserves arbitrary folder names.
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file != INVALID_HANDLE_VALUE) { WORD bom = 0xfeff; DWORD n; WriteFile(file, &bom, sizeof(bom), &n, nullptr); CloseHandle(file); }
-    bool ok = put(path, L"Folder", s.folder) && put(path, L"Adapter", s.adapter) && put(path, L"IP", s.ip) &&
-        put(path, L"Username", s.username) && put(path, L"Password", encrypted) && put(path, L"Port", std::to_wstring(s.port)) &&
-        put(path, L"Read", s.read ? L"1" : L"0") && put(path, L"Write", s.write ? L"1" : L"0") && put(path, L"Anonymous", s.anonymous ? L"1" : L"0");
+    // Write a complete UTF-16 settings file, then replace the old one.
+    std::wstring temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    WORD bom = 0xfeff; DWORD n = 0;
+    bool ok = WriteFile(file, &bom, sizeof(bom), &n, nullptr) && n == sizeof(bom);
+    CloseHandle(file);
+    ok = ok && put(temp, L"FolderCount", std::to_wstring(s.folders.size())) &&
+        put(temp, L"Adapter", s.adapter) && put(temp, L"IP", s.ip) &&
+        put(temp, L"Username", s.username) && put(temp, L"Password", encrypted) && put(temp, L"Port", std::to_wstring(s.port)) &&
+        put(temp, L"Anonymous", s.anonymous ? L"1" : L"0");
+    for (size_t i = 0; ok && i < s.folders.size(); ++i) {
+        auto key = std::to_wstring(i);
+        ok = put(temp, (L"Folder" + key).c_str(), s.folders[i].path) &&
+            put(temp, (L"Write" + key).c_str(), s.folders[i].write ? L"1" : L"0");
+    }
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, temp.c_str());
+    if (ok) ok = MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(temp.c_str());
     return ok;
 }
