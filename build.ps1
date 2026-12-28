@@ -64,7 +64,7 @@ if errorlevel 1 exit /b 1
     $exe = Join-Path $build 'LanLatch.exe'
     CheckSize $exe
     $msi = Join-Path $dist "LanLatch-$arch.msi"
-    & $wix.Source build -arch $arch -ext WixToolset.Firewall.wixext/5.0.2 -ext WixToolset.UI.wixext/5.0.2 -d "Exe=$exe" -d "Icon=$root\assets\LanLatch.ico" -o $msi "$root\installer\LanLatch.wxs"
+    & $wix.Source build -arch $arch -ext WixToolset.Firewall.wixext/5.0.2 -ext WixToolset.UI.wixext/5.0.2 -d "Exe=$exe" -d "Icon=$root\assets\NewLanLatchico.ico" -o $msi "$root\installer\LanLatch.wxs"
     if ($LASTEXITCODE) { throw "WiX build failed for $arch." }
     CheckSize $msi
     Copy-Item -LiteralPath $exe -Destination (Join-Path $dist "LanLatch-$arch.exe") -Force

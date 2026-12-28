@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "resource.h"
 
-IDI_LANLATCH ICON "LanLatch.ico"
+IDI_LANLATCH ICON "NewLanLatchico.ico"
 
 IDD_WRITE_WARNING DIALOGEX 0, 0, 229, 84
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -14,8 +14,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,2,0,0
- PRODUCTVERSION 1,2,0,0
+ FILEVERSION 1,2,1,0
+ PRODUCTVERSION 1,2,1,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
@@ -26,11 +26,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "dp-sys"
             VALUE "FileDescription", "LanLatch - LAN FTP folder sharing"
-            VALUE "FileVersion", "1.2.0"
+            VALUE "FileVersion", "1.2.1"
             VALUE "InternalName", "LanLatch"
             VALUE "OriginalFilename", "LanLatch.exe"
             VALUE "ProductName", "LanLatch"
-            VALUE "ProductVersion", "1.2.0"
+            VALUE "ProductVersion", "1.2.1"
         END
     END
     BLOCK "VarFileInfo"
