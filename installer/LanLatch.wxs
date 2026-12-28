@@ -1,0 +1,77 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <Package Name="LanLatch" Manufacturer="dp-sys" Version="1.0.0" UpgradeCode="D2E8347F-67AC-49B6-96DF-3EB576513E78" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of LanLatch is already installed."/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="LanLatch">
+        <Component Id="App" Guid="*">
+          <File Id="LanLatchExe" Source="$(var.Exe)" KeyPath="yes">
+            <fw:FirewallException Id="LanLatchFirewall" Name="LanLatch (Private LAN)" Profile="private" Scope="localSubnet" Protocol="tcp" Description="Local FTP control and passive data connections for LanLatch."/>
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="MenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuShortcut" Name="LanLatch" Target="[#LanLatchExe]" WorkingDirectory="INSTALLFOLDER"/>
+        <RegistryValue Root="HKLM" Key="Software\LanLatch" Name="StartMenu" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopComponent" Guid="*">
+        <Shortcut Id="DesktopShortcut" Name="LanLatch" Target="[#LanLatchExe]" WorkingDirectory="INSTALLFOLDER"/>
+        <RegistryValue Root="HKLM" Key="Software\LanLatch" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="LanLatch" Level="1">
+      <ComponentRef Id="App"/>
+      <ComponentRef Id="MenuShortcut"/>
+    </Feature>
+    <Feature Id="Desktop" Title="Desktop shortcut" Level="2">
+      <ComponentRef Id="DesktopComponent"/>
+    </Feature>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="DESKTOPSHORTCUT" Secure="yes"/>
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9"/>
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="13" Bold="yes"/>
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal"/>
+      <DialogRef Id="ErrorDlg"/>
+      <DialogRef Id="FatalError"/>
+      <DialogRef Id="FilesInUse"/>
+      <DialogRef Id="MsiRMFilesInUse"/>
+      <DialogRef Id="PrepareDlg"/>
+      <DialogRef Id="ProgressDlg"/>
+      <DialogRef Id="ResumeDlg"/>
+      <DialogRef Id="UserExit"/>
+      <DialogRef Id="ExitDialog"/>
+      <DialogRef Id="MaintenanceWelcomeDlg"/>
+      <DialogRef Id="MaintenanceTypeDlg"/>
+      <DialogRef Id="VerifyReadyDlg"/>
+      <Dialog Id="LanLatchWelcome" Width="300" Height="170" Title="LanLatch Setup">
+        <Control Id="Title" Type="Text" X="16" Y="12" Width="270" Height="22" Text="{\WixUI_Font_Title}Install LanLatch"/>
+        <Control Id="Description" Type="Text" X="16" Y="44" Width="268" Height="39" Text="Install LanLatch and enable its Windows Firewall rule for Private networks."/>
+        <Control Id="DesktopChoice" Type="CheckBox" X="16" Y="88" Width="268" Height="18" Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="Create a desktop shortcut"/>
+        <Control Id="Install" Type="PushButton" X="161" Y="135" Width="58" Height="22" Default="yes" Text="Install">
+          <Publish Event="AddLocal" Value="Desktop" Order="1" Condition="DESKTOPSHORTCUT=1"/>
+          <Publish Event="Remove" Value="Desktop" Order="2" Condition="NOT DESKTOPSHORTCUT"/>
+          <Publish Event="EndDialog" Value="Return" Order="3"/>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="228" Y="135" Width="58" Height="22" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit"/>
+        </Control>
+      </Dialog>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999"/>
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg"/>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg"/>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg"/>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg"/>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg"/>
+      <InstallUISequence>
+        <Show Dialog="LanLatchWelcome" Before="ProgressDlg" Condition="NOT Installed"/>
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common"/>
+  </Package>
+</Wix>
+

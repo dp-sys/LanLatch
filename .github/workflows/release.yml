@@ -1,0 +1,51 @@
+name: Build and release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure ARM64 MSVC tools are installed
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $armCompiler = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
+          if (!$armCompiler) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+            $args = "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --quiet --norestart --wait"
+            $p = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -notin 0,3010) { throw "ARM64 tools installation failed: $($p.ExitCode)" }
+          }
+      - name: Build all packages
+        shell: pwsh
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanLatch
+          path: |
+            dist/*.exe
+            dist/*.msi
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --verify-tag --title "LanLatch $tag" --notes "Native Windows FTP sharing. Pick the MSI for your architecture. Each EXE and MSI is under 1 MB."
+            if ($LASTEXITCODE) { throw 'Release creation failed.' }
+          }
+          $assets = Get-ChildItem dist -File | Where-Object Extension -in '.exe','.msi' | ForEach-Object FullName
+          gh release upload $tag @assets --clobber
+          if ($LASTEXITCODE) { throw 'Release upload failed.' }
