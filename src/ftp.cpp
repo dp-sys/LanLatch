@@ -78,6 +78,10 @@ bool safeName(const std::wstring& name) {
 bool equalName(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.data(), (int)a.size(), b.data(), (int)b.size(), TRUE) == CSTR_EQUAL;
 }
+bool startsWithName(const std::wstring& value, const std::wstring& prefix) {
+    return value.size() >= prefix.size() &&
+        CompareStringOrdinal(value.data(), (int)prefix.size(), prefix.data(), (int)prefix.size(), TRUE) == CSTR_EQUAL;
+}
 bool containsPath(const std::wstring& parent, const std::wstring& child) {
     return child.size() >= parent.size() &&
         CompareStringOrdinal(parent.data(), (int)parent.size(), child.data(), (int)parent.size(), TRUE) == CSTR_EQUAL &&
@@ -95,6 +99,78 @@ std::wstring folderAlias(std::wstring path) {
     return safeName(name) ? name : L"Share";
 }
 using Path = std::vector<std::wstring>;
+bool drivePath(const std::wstring& path) {
+    return path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') ||
+        (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' && path[2] == L'\\';
+}
+std::wstring ordinaryPath(std::wstring path) {
+    std::replace(path.begin(),path.end(),L'/',L'\\');
+    if (startsWithName(path,L"\\\\?\\UNC\\")) return L"\\\\" + path.substr(8);
+    if (startsWithName(path,L"\\\\?\\") && drivePath(path.substr(4))) return path.substr(4);
+    return path;
+}
+bool uncPath(const std::wstring& path) {
+    return startsWithName(path,L"\\\\") && !startsWithName(path,L"\\\\?\\") && !startsWithName(path,L"\\\\.\\");
+}
+struct VaultMount {
+    std::wstring deviceRoot, uncRoot;
+    Path parts;
+};
+bool cryptomatorMount(wchar_t letter, VaultMount& mount) {
+    wchar_t drive[] = {letter,L':',L'\0'};
+    std::wstring target(32768,L'\0');
+    if (!QueryDosDeviceW(drive,target.data(),(DWORD)target.size())) return false;
+    target.resize(wcslen(target.c_str()));
+    const std::wstring prefix = L"\\Device\\Volume{";
+    if (!startsWithName(target,prefix)) return false;
+    size_t end = target.find(L'}',prefix.size());
+    if (end != prefix.size() + 36) return false;
+    for (size_t i=0;i<36;++i) {
+        wchar_t c=target[prefix.size()+i];
+        if (i==8 || i==13 || i==18 || i==23) { if (c!=L'-') return false; }
+        else if (!iswxdigit(c)) return false;
+    }
+    if (!startsWithName(target.substr(end+1),L"\\cryptomator-vault\\")) return false;
+    while (target.back()==L'\\') target.pop_back();
+    // Use the local WinFsp volume object. An ordinary SMB mapping cannot supply
+    // this device path, and a later drive-letter remap cannot redirect file IO.
+    mount.deviceRoot = L"\\\\?\\GLOBALROOT" + target;
+    mount.uncRoot = L"\\\\" + target.substr(end+2);
+    return true;
+}
+bool findVaultMount(const std::wstring& path, VaultMount& mount) {
+    std::wstring relative;
+    if (drivePath(path)) {
+        if (!cryptomatorMount(towupper(path[0]),mount)) return false;
+        relative=path.substr(3);
+    } else if (uncPath(path)) {
+        DWORD drives=GetLogicalDrives();
+        bool found=false;
+        for (wchar_t letter=L'A';letter<=L'Z';++letter) {
+            if (!(drives & (1u << (letter-L'A')))) continue;
+            VaultMount candidate;
+            if (cryptomatorMount(letter,candidate) && containsPath(candidate.uncRoot,path)) {
+                mount=std::move(candidate);
+                relative=path.substr(mount.uncRoot.size());
+                found=true; break;
+            }
+        }
+        if (!found) return false;
+    } else return false;
+    mount.parts={L"Vault"};
+    size_t pos=0;
+    while (pos<relative.size()) {
+        size_t end=relative.find(L'\\',pos);
+        auto part=relative.substr(pos,end==std::wstring::npos ? end : end-pos);
+        if (!part.empty()) {
+            if (!safeName(part)) return false;
+            mount.parts.push_back(std::move(part));
+        }
+        if (end==std::wstring::npos) break;
+        pos=end+1;
+    }
+    return true;
+}
 bool parsePath(const Path& cwd, const std::string& arg, Path& result) {
     std::wstring input = wide(arg);
     if (!arg.empty() && input.empty()) return false;
@@ -196,17 +272,39 @@ bool FtpServer::resolveFolders(const std::vector<SharedFolder>& folders, std::ve
     if (folders.empty()) { error = L"Choose at least one folder to share."; return false; }
     for (const auto& folder : folders) {
         Root root;
-        root.handle = CreateFileW(folder.path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
-            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (root.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(root.handle, &info) ||
-            !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            error = L"Folder unavailable: " + folder.path; return false;
-        }
-        root.path = finalPath(root.handle);
-        root.identity = finalPath(root.handle, VOLUME_NAME_GUID);
-        if (root.path.empty() || root.identity.empty() || root.path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
-            error = L"Choose a local folder: " + folder.path; return false;
+        std::wstring selected = ordinaryPath(folder.path);
+        VaultMount vault;
+        if (findVaultMount(selected,vault)) {
+            LockedPath target(vault.deviceRoot + L"\\");
+            if (!target.open(vault.parts,0) || !target.directory()) {
+                error=L"Vault folder unavailable: " + folder.path; return false;
+            }
+            wchar_t filesystem[64]{};
+            auto canonical = ordinaryPath(finalPath(target.item.h));
+            if (!GetVolumeInformationByHandleW(target.item.h,nullptr,0,nullptr,nullptr,nullptr,filesystem,64) ||
+                !equalName(filesystem,L"cryptoFs") || !containsPath(vault.uncRoot,canonical)) {
+                error=L"Cannot verify local Cryptomator vault: " + folder.path; return false;
+            }
+            auto relative=canonical.substr(vault.uncRoot.size());
+            root.path=vault.deviceRoot + (relative.empty() ? L"\\" : relative);
+            root.identity=root.path;
+            root.handle=target.item.h; target.item.h=INVALID_HANDLE_VALUE;
+        } else {
+            if (uncPath(selected) || (drivePath(selected) && GetDriveTypeW(selected.substr(0,3).c_str())==DRIVE_REMOTE)) {
+                error=L"Choose a local folder or unlocked Cryptomator vault: " + folder.path; return false;
+            }
+            root.handle = CreateFileW(folder.path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (root.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(root.handle, &info) ||
+                !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                error = L"Folder unavailable: " + folder.path; return false;
+            }
+            root.path = finalPath(root.handle);
+            root.identity = finalPath(root.handle, VOLUME_NAME_GUID);
+            if (root.path.empty() || root.identity.empty() || startsWithName(root.path,L"\\\\?\\UNC\\")) {
+                error = L"Choose a local folder: " + folder.path; return false;
+            }
         }
         while (!root.identity.empty() && root.identity.back() == L'\\') root.identity.pop_back();
         for (const auto& other : output) {

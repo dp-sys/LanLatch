@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
-  <Package Name="LanLatch" Manufacturer="dp-sys" Version="1.2.1" UpgradeCode="D2E8347F-67AC-49B6-96DF-3EB576513E78" Scope="perMachine">
+  <Package Name="LanLatch" Manufacturer="dp-sys" Version="1.2.2" UpgradeCode="D2E8347F-67AC-49B6-96DF-3EB576513E78" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of LanLatch is already installed."/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
     <Icon Id="LanLatch.ico" SourceFile="$(var.Icon)"/>

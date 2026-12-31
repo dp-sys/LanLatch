@@ -42,6 +42,8 @@
 
 LanLatch is lightweight, runs in the system tray, and remembers your settings. No extra runtime is required.
 
+Unlocked Cryptomator vaults mounted as WinFsp network drives can also be shared. Stop sharing before locking the vault.
+
 Use a trusted Private network. FTP traffic is unencrypted, and saved passwords are protected by Windows.
 
 <details>
